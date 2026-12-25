@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download, Link2, LogOut, Plus, Trash2, Upload } from 'lucide-react';
+import { Download, Link2, Plus, Trash2, Upload } from 'lucide-react';
 import { useStudyFlow } from '../context/StudyFlowContext';
 import {
   TAG_COLOR_PALETTE,
@@ -19,7 +19,6 @@ import {
 export function SettingsPage() {
   const {
     profile,
-    user,
     tags,
     saveProfile,
     addTag,
@@ -29,7 +28,7 @@ export function SettingsPage() {
     connectGoogleCalendar,
     buildExportPayload,
     importBackup,
-    signOut,
+    clearAllData,
     confirmAction,
     notify,
   } = useStudyFlow();
@@ -149,15 +148,9 @@ export function SettingsPage() {
       <form onSubmit={handleSavePrefs} className="sf-card p-6 space-y-5">
         <h2 className="text-sm font-semibold text-gray-900">個人資料與成績標準</h2>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className={LABEL_CLASS}>顯示名稱</label>
-            <input className={INPUT_CLASS} value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
-          </div>
-          <div>
-            <label className={LABEL_CLASS}>帳號信箱</label>
-            <input className={`${INPUT_CLASS} bg-gray-50 text-gray-500`} value={user?.email || ''} disabled />
-          </div>
+        <div>
+          <label className={LABEL_CLASS}>顯示名稱</label>
+          <input className={INPUT_CLASS} value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -333,26 +326,29 @@ export function SettingsPage() {
         </div>
       </div>
 
-      {/* Account Sign Out */}
-      <div className="sf-card p-6 flex items-center justify-between">
+      {/* Clear Local Data */}
+      <div className="sf-card p-6 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold text-gray-900">帳號登出</h2>
-          <p className="text-xs text-gray-500">登出目前裝置的 Google 帳號</p>
+          <h2 className="text-sm font-semibold text-gray-900">清除本地資料</h2>
+          <p className="text-xs text-gray-500">
+            目前免登入使用，資料僅儲存在此瀏覽器。更換裝置前請先匯出 JSON 備份。
+          </p>
         </div>
         <button
           type="button"
           onClick={() =>
             confirmAction({
-              title: '確認登出',
-              description: '確定要登出 StudyFlow 嗎？',
-              confirmLabel: '登出',
-              onConfirm: signOut,
+              title: '確認清除所有本地資料',
+              description: '此操作將清除此瀏覽器中的所有學期、課程、成績、任務、筆記與附件，無法復原。',
+              confirmLabel: '清除資料',
+              destructive: true,
+              onConfirm: clearAllData,
             })
           }
           className={BTN_SECONDARY}
         >
-          <LogOut className="w-4 h-4" />
-          登出
+          <Trash2 className="w-4 h-4 text-rose-600" />
+          <span className="text-rose-600">清除全部資料</span>
         </button>
       </div>
 

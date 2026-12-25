@@ -8,7 +8,6 @@ import {
   ExternalLink,
   FileText,
   Home,
-  LogOut,
   Menu,
   RefreshCw,
   Settings,
@@ -17,7 +16,6 @@ import {
 import { useStudyFlow } from '../context/StudyFlowContext';
 import type { PageId } from '../types/studyflow';
 import { getTodayDisplay } from '../utils/date';
-import { sanitizeHttpsUrl } from '../utils/security';
 import { E3_SYSTEM_URL, StudyFlowLogo } from './SharedUI';
 
 const NAV_ITEMS: { id: PageId; label: string; shortLabel: string; icon: typeof Home }[] = [
@@ -34,8 +32,7 @@ const NAV_ITEMS: { id: PageId; label: string; shortLabel: string; icon: typeof H
 const MOBILE_TABS = NAV_ITEMS.slice(0, 5);
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const { activePage, setActivePage, profile, user, signOut, refreshData, loadingData, confirmAction } =
-    useStudyFlow();
+  const { activePage, setActivePage, profile, refreshData, loadingData } = useStudyFlow();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const dateLabel = getTodayDisplay(profile?.timezone || 'Asia/Taipei', profile?.dateFormat || 'YYYY/MM/DD');
@@ -44,15 +41,6 @@ export function AppShell({ children }: { children: ReactNode }) {
   const handleNav = (id: PageId) => {
     setActivePage(id);
     setMobileMenuOpen(false);
-  };
-
-  const handleSignOut = () => {
-    confirmAction({
-      title: '確認登出',
-      description: '確定要登出目前帳號嗎？您的所有資料已安全儲存在雲端。',
-      confirmLabel: '登出',
-      onConfirm: signOut,
-    });
   };
 
   return (
@@ -106,35 +94,21 @@ export function AppShell({ children }: { children: ReactNode }) {
         </nav>
 
         <div className="p-3 border-t border-gray-100 shrink-0">
-          <div className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl">
-            {sanitizeHttpsUrl(user?.photoURL) ? (
-              <img
-                src={sanitizeHttpsUrl(user?.photoURL)!}
-                alt={profile?.displayName || '使用者頭像'}
-                referrerPolicy="no-referrer"
-                className="w-8 h-8 rounded-full object-cover shrink-0 bg-gray-100"
-              />
-            ) : (
-              <div className="w-8 h-8 rounded-full bg-blue-50 text-blue-700 font-semibold text-xs flex items-center justify-center shrink-0">
-                {(profile?.displayName || user?.displayName || 'S').slice(0, 1).toUpperCase()}
-              </div>
-            )}
+          <button
+            type="button"
+            onClick={() => handleNav('settings')}
+            className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-gray-50 transition-colors cursor-pointer text-left"
+          >
+            <div className="w-8 h-8 rounded-full bg-blue-50 text-blue-700 font-semibold text-xs flex items-center justify-center shrink-0">
+              {(profile?.displayName || '學').slice(0, 1).toUpperCase()}
+            </div>
             <div className="min-w-0 flex-1">
               <p className="text-xs font-semibold text-gray-900 truncate">
-                {profile?.displayName || user?.displayName || '學習者'}
+                {profile?.displayName || '學習者'}
               </p>
-              <p className="text-[11px] text-gray-400 truncate">{user?.email}</p>
+              <p className="text-[11px] text-gray-400 truncate">儲存在此裝置</p>
             </div>
-            <button
-              type="button"
-              onClick={handleSignOut}
-              aria-label="登出"
-              title="登出"
-              className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100 transition-colors cursor-pointer shrink-0"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
-          </div>
+          </button>
         </div>
       </aside>
 
@@ -193,14 +167,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               </div>
             </nav>
             <div className="p-3 border-t border-gray-100">
-              <button
-                type="button"
-                onClick={handleSignOut}
-                className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium text-gray-600 hover:bg-gray-50 cursor-pointer"
-              >
-                <LogOut className="w-4 h-4" />
-                登出
-              </button>
+              <p className="px-3.5 py-1.5 text-[11px] text-gray-400">資料已自動儲存在此瀏覽器</p>
             </div>
           </aside>
         </div>

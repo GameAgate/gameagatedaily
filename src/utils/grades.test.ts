@@ -25,7 +25,7 @@ function makeAssessment(overrides: Partial<Assessment> & { id: string; weight: n
   };
 }
 
-test('Case A: HW 90 (20%), Quiz 80 (20%), Midterm 70 (30%), Final ungraded (30%)', () => {
+test('Case A: HW 90 (20%), Quiz 80 (20%), Midterm 70 (30%), Final ungraded=0 (30%)', () => {
   const list: Assessment[] = [
     makeAssessment({ id: 'a1', type: 'homework', weight: 20, actualScore: 90 }),
     makeAssessment({ id: 'a2', type: 'quiz', weight: 20, actualScore: 80 }),
@@ -33,11 +33,11 @@ test('Case A: HW 90 (20%), Quiz 80 (20%), Midterm 70 (30%), Final ungraded (30%)
     makeAssessment({ id: 'a4', type: 'final', weight: 30 }),
   ];
   const res = calculateCourseGrades(list);
-  assert.equal(res.currentScore, 78.57);
+  assert.equal(res.currentScore, 55);
   assert.equal(res.gradedWeight, 70);
   assert.equal(res.finalScore, null);
   assert.equal(res.ungradedCount, 1);
-  assert.equal(res.badge.label, '非常好');
+  assert.equal(res.badge.label, '尚未通過');
 });
 
 test('Case B: Final graded 60 gives finalScore 73 and 非常好 badge', () => {
@@ -54,16 +54,16 @@ test('Case B: Final graded 60 gives finalScore 73 and 非常好 badge', () => {
   assert.equal(res.badge.label, '非常好');
 });
 
-test('Case C: No scores returns null and 待評分 badge', () => {
+test('Case C: No scores counts pending as 0 and returns 尚未通過 badge', () => {
   const list: Assessment[] = [
     makeAssessment({ id: 'a1', weight: 50 }),
     makeAssessment({ id: 'a2', weight: 50 }),
   ];
   const res = calculateCourseGrades(list);
-  assert.equal(res.currentScore, null);
+  assert.equal(res.currentScore, 0);
   assert.equal(res.finalScore, null);
   assert.equal(res.gradedWeight, 0);
-  assert.equal(res.badge.label, '待評分');
+  assert.equal(res.badge.label, '尚未通過');
 });
 
 test('Case D: Weight modification recalculates immediately', () => {
@@ -78,25 +78,25 @@ test('Case D: Weight modification recalculates immediately', () => {
   assert.equal(calculateCourseGrades(list).badge.label, '通過');
 });
 
-test('Estimated scores do not overwrite actual currentScore', () => {
+test('Estimated scores do not overwrite actual currentScore (ungraded=0)', () => {
   const list: Assessment[] = [
     makeAssessment({ id: 'a1', weight: 50, actualScore: 80 }),
     makeAssessment({ id: 'a2', weight: 50, estimatedScore: 100 }),
   ];
   const res = calculateCourseGrades(list);
-  assert.equal(res.currentScore, 80);
+  assert.equal(res.currentScore, 40);
   assert.equal(res.estimatedScore, 90);
   assert.equal(res.finalScore, null);
   assert.equal(res.hasAnyEstimate, true);
 });
 
-test('Custom maxScore and invalid score guard', () => {
+test('Custom maxScore and invalid score guard (invalid counts as 0)', () => {
   const list: Assessment[] = [
     makeAssessment({ id: 'a1', weight: 50, maxScore: 50, actualScore: 45 }), // 90%
-    makeAssessment({ id: 'a2', weight: 50, maxScore: 100, actualScore: 120 }), // invalid
+    makeAssessment({ id: 'a2', weight: 50, maxScore: 100, actualScore: 120 }), // invalid -> 0
   ];
   const res = calculateCourseGrades(list);
-  assert.equal(res.currentScore, 90);
+  assert.equal(res.currentScore, 45);
   assert.equal(res.hasInvalidScores, true);
   assert.equal(res.ungradedCount, 1);
 });

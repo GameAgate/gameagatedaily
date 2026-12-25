@@ -1,10 +1,15 @@
 import { initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
+  createUserWithEmailAndPassword,
   getAuth,
   onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
@@ -59,25 +64,36 @@ export function subscribeAuthState(callback: (user: User | null) => void) {
   });
 }
 
-export async function signInWithGoogle(requestCalendar = true): Promise<{
-  user: User;
-  calendarToken: string | null;
-}> {
-  isSigningIn = true;
-  try {
-    const provider = createGoogleProvider(requestCalendar);
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (requestCalendar && credential?.accessToken) {
-      cachedCalendarToken = credential.accessToken;
-    }
-    return {
-      user: result.user,
-      calendarToken: cachedCalendarToken,
-    };
-  } finally {
-    isSigningIn = false;
+export async function signInWithEmail(email: string, password: string): Promise<User> {
+  const trimmedEmail = email.trim();
+  const result = await signInWithEmailAndPassword(auth, trimmedEmail, password);
+  return result.user;
+}
+
+export async function registerWithEmail(
+  email: string,
+  password: string,
+  displayName?: string
+): Promise<User> {
+  const trimmedEmail = email.trim();
+  const trimmedName = (displayName || '').trim().slice(0, 100);
+  const result = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+  if (trimmedName) {
+    await updateProfile(result.user, { displayName: trimmedName }).catch(() => undefined);
   }
+  await sendEmailVerification(result.user).catch(() => undefined);
+  return result.user;
+}
+
+export async function resetPasswordWithEmail(email: string): Promise<void> {
+  await sendPasswordResetEmail(auth, email.trim());
+}
+
+export async function resendVerificationEmail(): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('請先登入帳號');
+  }
+  await sendEmailVerification(auth.currentUser);
 }
 
 export async function authorizeGoogleCalendar(): Promise<string> {
@@ -138,14 +154,36 @@ export function getFriendlyErrorMessage(error: unknown): string {
   if (raw.includes('Quota exceeded')) {
     return '今日資料庫免費額度已達上限，請於隔日（太平洋時間午夜）後重試。';
   }
-  if (raw.includes('offline') || raw.includes('network')) {
+  if (raw.includes('auth/operation-not-allowed')) {
+    return '尚未在 Firebase Console 啟用「電子郵件／密碼」登入，請至 Authentication → Sign-in method 開啟。';
+  }
+  if (raw.includes('auth/email-already-in-use')) {
+    return '此電子郵件已被註冊，請改用「登入」。';
+  }
+  if (
+    raw.includes('auth/invalid-credential') ||
+    raw.includes('auth/wrong-password') ||
+    raw.includes('auth/user-not-found')
+  ) {
+    return '電子郵件或密碼不正確。';
+  }
+  if (raw.includes('auth/weak-password')) {
+    return '密碼長度不足，請至少輸入 6 個字元。';
+  }
+  if (raw.includes('auth/invalid-email')) {
+    return '電子郵件格式不正確。';
+  }
+  if (raw.includes('auth/too-many-requests')) {
+    return '嘗試次數過多，請稍後再試。';
+  }
+  if (raw.includes('auth/network-request-failed') || raw.includes('offline') || raw.includes('network')) {
     return '目前網路連線不穩定，請確認網路後重試。';
   }
   if (raw.includes('Missing or insufficient permissions')) {
-    return '權限不足，請確認已使用已驗證的 Google 帳號登入。';
+    return '資料庫權限不足，請確認已登入且 Firestore 安全規則已更新。';
   }
   if (raw.includes('popup-closed-by-user')) {
-    return '已取消登入視窗，請再試一次。';
+    return '已取消授權視窗，請再試一次。';
   }
   if (raw.includes('popup-blocked')) {
     return '瀏覽器封鎖了彈出視窗，請允許彈出視窗後重試。';
@@ -173,5 +211,3 @@ export async function testFirestoreConnection(): Promise<boolean> {
     return true;
   }
 }
-
-void testFirestoreConnection();

@@ -75,6 +75,7 @@ export function CourseDetailPage() {
     editNote,
     removeNote,
     uploadHandout,
+    downloadAttachment,
     removeAttachment,
     confirmAction,
   } = useStudyFlow();
@@ -243,7 +244,13 @@ export function CourseDetailPage() {
               ? summary.currentScore.toFixed(summary.currentScore % 1 === 0 ? 0 : 2)
               : '尚無成績'
           }
-          sub={summary.currentScore !== null ? (isPassed ? '已達通過標準' : '依已評分比重加權') : '等待輸入成績'}
+          sub={
+            isPassed
+              ? '已達通過標準'
+              : summary.ungradedCount > 0
+                ? '待評分項目以 0 分計算'
+                : '依總比重加權'
+          }
           highlight={isPassed ? 'pass' : undefined}
         />
         <StatCard
@@ -439,7 +446,11 @@ export function CourseDetailPage() {
                                 預估 {a.estimatedScore} / {a.maxScore}
                               </span>
                             ) : (
-                              <span className="text-xs text-gray-400">待評分</span>
+                              <span className="text-xs text-gray-500">
+                                <span className="font-semibold text-gray-700">0</span>
+                                <span className="text-gray-400"> / {a.maxScore}</span>
+                                <span className="ml-1.5 text-[11px] text-gray-400">待評分</span>
+                              </span>
                             )}
                           </td>
                           <td className="py-3.5 px-5">
@@ -643,10 +654,19 @@ export function CourseDetailPage() {
               <h3 className="text-xs font-semibold text-gray-500">已上傳講義</h3>
               <div className="divide-y divide-gray-100">
                 {courseAttachments.map((att) => {
+                  const isLocalBlob = att.storagePath?.startsWith('idb:');
                   const safeUrl = sanitizeHttpsUrl(att.downloadURL);
                   return (
                     <div key={att.id} className="flex items-center justify-between gap-3 py-2.5 text-sm">
-                      {safeUrl ? (
+                      {isLocalBlob ? (
+                        <button
+                          type="button"
+                          onClick={() => void downloadAttachment(att)}
+                          className="text-blue-600 hover:underline truncate font-medium cursor-pointer text-left"
+                        >
+                          {att.fileName}
+                        </button>
+                      ) : safeUrl ? (
                         <a
                           href={safeUrl}
                           target="_blank"

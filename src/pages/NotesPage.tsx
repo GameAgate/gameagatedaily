@@ -24,6 +24,7 @@ export function NotesPage() {
     editNote,
     removeNote,
     uploadHandout,
+    downloadAttachment,
     removeAttachment,
     confirmAction,
   } = useStudyFlow();
@@ -229,10 +230,19 @@ export function NotesPage() {
           </h2>
           <div className="divide-y divide-gray-100">
             {attachments.map((att) => {
+              const isLocalBlob = att.storagePath?.startsWith('idb:');
               const safeUrl = sanitizeHttpsUrl(att.downloadURL);
               return (
                 <div key={att.id} className="py-2.5 flex items-center justify-between gap-3 text-sm">
-                  {safeUrl ? (
+                  {isLocalBlob ? (
+                    <button
+                      type="button"
+                      onClick={() => void downloadAttachment(att)}
+                      className="text-blue-600 hover:underline truncate font-medium cursor-pointer text-left"
+                    >
+                      {att.fileName}
+                    </button>
+                  ) : safeUrl ? (
                     <a
                       href={safeUrl}
                       target="_blank"

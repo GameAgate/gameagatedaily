@@ -1,7 +1,6 @@
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AppShell } from './components/AppShell';
-import { SignedOutScreen } from './components/SignedOutScreen';
 import { SemesterWizardModal } from './components/SemesterWizardModal';
 import { StudyFlowProvider, useStudyFlow } from './context/StudyFlowContext';
 import { DashboardPage } from './pages/DashboardPage';
@@ -15,30 +14,7 @@ import { SemestersPage } from './pages/SemestersPage';
 import { SettingsPage } from './pages/SettingsPage';
 
 function StudyFlowRouter() {
-  const {
-    authReady,
-    user,
-    isSigningIn,
-    authError,
-    signIn,
-    activePage,
-    wizardOpen,
-    setWizardOpen,
-    dataError,
-    refreshData,
-  } = useStudyFlow();
-
-  if (!authReady) {
-    return (
-      <div className="min-h-screen bg-[#F6F7F9] flex items-center justify-center">
-        <div className="w-8 h-8 rounded-full border-2 border-gray-200 border-t-blue-600 animate-spin" />
-      </div>
-    );
-  }
-
-  if (!user) {
-    return <SignedOutScreen onSignIn={() => void signIn()} isSigningIn={isSigningIn} error={authError} />;
-  }
+  const { activePage, wizardOpen, setWizardOpen, dataError, refreshData } = useStudyFlow();
 
   return (
     <AppShell>

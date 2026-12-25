@@ -185,7 +185,6 @@ export function calculateCourseGrades(
   let hasInvalidScores = false;
 
   let estimatedWeightedSum = 0;
-  let estimatedWeight = 0;
   let hasAnyEstimate = false;
 
   const typeBuckets = new Map<AssessmentType, { pctSum: number; count: number; totalWeight: number }>();
@@ -196,6 +195,10 @@ export function calculateCourseGrades(
 
     const hasActual = item.actualScore !== undefined && item.actualScore !== null;
     const hasEst = item.estimatedScore !== undefined && item.estimatedScore !== null;
+
+    const bucket = typeBuckets.get(item.type) ?? { pctSum: 0, count: 0, totalWeight: 0 };
+    bucket.count += 1;
+    bucket.totalWeight += w;
 
     if (hasActual) {
       if (!isValidScoreValue(item.actualScore, max)) {
@@ -208,32 +211,32 @@ export function calculateCourseGrades(
           gradedWeightedSum += pct * w;
           gradedWeight += w;
           estimatedWeightedSum += pct * w;
-          estimatedWeight += w;
         }
-        const bucket = typeBuckets.get(item.type) ?? { pctSum: 0, count: 0, totalWeight: 0 };
         bucket.pctSum += pct;
-        bucket.count += 1;
-        bucket.totalWeight += w;
-        typeBuckets.set(item.type, bucket);
       }
     } else {
+      // Pending / ungraded items strictly count as 0 points
       ungradedCount += 1;
       if (hasEst && isValidScoreValue(item.estimatedScore, max)) {
         hasAnyEstimate = true;
         const pct = (item.estimatedScore / max) * 100;
         if (w > 0) {
           estimatedWeightedSum += pct * w;
-          estimatedWeight += w;
         }
       }
     }
+    typeBuckets.set(item.type, bucket);
   }
 
   const roundedGradedWeight = round2(gradedWeight);
+  const totalWeightRaw = assessments.reduce((sum, item) => {
+    const w = typeof item.weight === 'number' && Number.isFinite(item.weight) && item.weight >= 0 ? item.weight : 0;
+    return sum + w;
+  }, 0);
 
-  // Current score: weighted average of graded items only (returns null if none graded)
+  // Current score: pending/ungraded items always count as 0 over total weight
   const currentScore =
-    gradedWeight > 0 ? round2(gradedWeightedSum / gradedWeight) : null;
+    totalWeightRaw > 0 ? round2(gradedWeightedSum / totalWeightRaw) : 0;
 
   // Final score: only when every item is graded, weight sum is 100%, and there is at least 1 item
   const allGraded = assessments.length > 0 && ungradedCount === 0 && !hasInvalidScores;
@@ -242,10 +245,10 @@ export function calculateCourseGrades(
       ? round2(gradedWeightedSum / 100)
       : null;
 
-  // Estimated score: combines actual scores + user's estimated scores without altering actuals
+  // Estimated score: combines actual scores + user's estimated scores; ungraded without estimate count as 0
   const estimatedScore =
-    hasAnyEstimate && estimatedWeight > 0
-      ? round2(estimatedWeightedSum / estimatedWeight)
+    hasAnyEstimate && totalWeightRaw > 0
+      ? round2(estimatedWeightedSum / totalWeightRaw)
       : currentScore;
 
   // Upcoming ungraded or future assessment

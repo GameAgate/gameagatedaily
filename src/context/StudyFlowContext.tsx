@@ -7,7 +7,6 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import type { User } from 'firebase/auth';
 import {
   DEFAULT_BADGE_THRESHOLDS,
   type AcademicYear,
@@ -25,22 +24,15 @@ import {
   type UserProfile,
 } from '../types/studyflow';
 import {
-  authorizeGoogleCalendar,
-  getCalendarAccessToken,
-  getFriendlyErrorMessage,
-  isAuthPopupInFlight,
-  logoutGoogle,
-  signInWithGoogle,
-  subscribeAuthState,
-} from '../services/firebase';
-import {
-  CalendarAuthError,
   deleteGoogleCalendarEvent,
   listGoogleCalendars,
   upsertGoogleCalendarEvent,
+  CalendarAuthError,
   type GoogleCalendarItem,
 } from '../services/googleCalendar';
 import {
+  LOCAL_OWNER_ID,
+  clearAllLocalData,
   createAssessment as dbCreateAssessment,
   createCourseWithTag as dbCreateCourseWithTag,
   createEvent as dbCreateEvent,
@@ -58,6 +50,7 @@ import {
   deleteStudySession as dbDeleteStudySession,
   deleteTag as dbDeleteTag,
   deleteTask as dbDeleteTask,
+  downloadAttachmentFile,
   getOrCreateUserProfile,
   importWorkspaceBackup as dbImportBackup,
   loadAllWorkspaceData,
@@ -73,7 +66,7 @@ import {
   updateUserProfile as dbUpdateProfile,
   uploadAttachment as dbUploadAttachment,
   type WizardCourseDraft,
-} from '../services/studyflowDb';
+} from '../services/localDb';
 import type { StudyFlowExportPayload } from '../utils/backup';
 import { generateId } from '../utils/date';
 import {
@@ -87,18 +80,11 @@ import {
 import { calculateCourseGrades } from '../utils/grades';
 
 interface StudyFlowContextValue {
-  // Auth
-  user: User | null;
-  authReady: boolean;
-  isSigningIn: boolean;
-  authError: string | null;
-  signIn: () => Promise<void>;
-  signOut: () => Promise<void>;
-
   // Loading & Error
   loadingData: boolean;
   dataError: string | null;
   refreshData: () => Promise<void>;
+  clearAllData: () => Promise<void>;
 
   // Navigation
   activePage: PageId;
@@ -191,6 +177,7 @@ interface StudyFlowContextValue {
   editNote: (noteId: string, patch: Partial<Note>) => Promise<void>;
   removeNote: (noteId: string) => Promise<void>;
   uploadHandout: (file: File, meta: { noteId?: string; courseId?: string }) => Promise<void>;
+  downloadAttachment: (att: Attachment) => Promise<void>;
   removeAttachment: (att: Attachment) => Promise<void>;
 
   // Study Sessions
@@ -213,13 +200,15 @@ interface StudyFlowContextValue {
 
 const StudyFlowContext = createContext<StudyFlowContextValue | null>(null);
 
-export function StudyFlowProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [isSigningIn, setIsSigningIn] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+function getLocalErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error || '操作失敗，請稍後再試。');
+}
 
-  const [loadingData, setLoadingData] = useState(false);
+let inMemoryCalendarToken: string | null = null;
+
+export function StudyFlowProvider({ children }: { children: ReactNode }) {
+  const uid = LOCAL_OWNER_ID;
+  const [loadingData, setLoadingData] = useState(true);
   const [dataError, setDataError] = useState<string | null>(null);
 
   const [activePage, setActivePage] = useState<PageId>('dashboard');
@@ -275,16 +264,12 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const loadWorkspaceForUser = useCallback(async (u: User) => {
+  const loadWorkspace = useCallback(async () => {
     setLoadingData(true);
     setDataError(null);
     try {
-      const prof = await getOrCreateUserProfile(u.uid, {
-        displayName: u.displayName || '學習者',
-        email: u.email || '',
-        photoURL: u.photoURL || '',
-      });
-      const data = await loadAllWorkspaceData(u.uid);
+      const prof = await getOrCreateUserProfile();
+      const data = await loadAllWorkspaceData();
       setProfile(prof);
       setAcademicYears(data.academicYears);
       setSemesters(data.semesters);
@@ -297,7 +282,6 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
       setStudySessions(data.studySessions);
       setAttachments(data.attachments);
 
-      // Select current semester
       const preferred =
         data.semesters.find((s) => s.id === prof.currentSemesterId) ||
         data.semesters.find((s) => s.isCurrent) ||
@@ -305,74 +289,35 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
         null;
       setCurrentSemesterIdState(preferred?.id ?? null);
     } catch (error) {
-      setDataError(getFriendlyErrorMessage(error));
+      setDataError(getLocalErrorMessage(error));
     } finally {
       setLoadingData(false);
     }
   }, []);
 
   useEffect(() => {
-    const unsub = subscribeAuthState((u) => {
-      if (isAuthPopupInFlight()) return;
-      setUser(u);
-      setAuthReady(true);
-      setCalendarConnected(Boolean(getCalendarAccessToken()));
-      if (u) {
-        void loadWorkspaceForUser(u);
-      } else {
-        setProfile(null);
-        setAcademicYears([]);
-        setSemesters([]);
-        setCourses([]);
-        setAssessments([]);
-        setTags([]);
-        setTasks([]);
-        setEvents([]);
-        setNotes([]);
-        setStudySessions([]);
-        setAttachments([]);
-        setCurrentSemesterIdState(null);
-        setGoogleCalendars([]);
-      }
-    });
-    return unsub;
-  }, [loadWorkspaceForUser]);
-
-  const signIn = useCallback(async () => {
-    setIsSigningIn(true);
-    setAuthError(null);
-    try {
-      const { user: signedInUser, calendarToken } = await signInWithGoogle(true);
-      setUser(signedInUser);
-      setAuthReady(true);
-      setCalendarConnected(Boolean(calendarToken));
-      await loadWorkspaceForUser(signedInUser);
-      if (calendarToken) {
-        listGoogleCalendars(calendarToken)
-          .then((list) => setGoogleCalendars(list))
-          .catch(() => undefined);
-      }
-    } catch (error) {
-      setAuthError(getFriendlyErrorMessage(error));
-    } finally {
-      setIsSigningIn(false);
-    }
-  }, [loadWorkspaceForUser]);
-
-  const signOut = useCallback(async () => {
-    await logoutGoogle();
-    setUser(null);
-    setCalendarConnected(false);
-    setGoogleCalendars([]);
-    setActivePage('dashboard');
-    setSelectedCourseId(null);
-  }, []);
+    void loadWorkspace();
+  }, [loadWorkspace]);
 
   const refreshData = useCallback(async () => {
-    if (!user) return;
-    await loadWorkspaceForUser(user);
-    notify('info', '已重新同步最新資料');
-  }, [user, loadWorkspaceForUser, notify]);
+    await loadWorkspace();
+    notify('info', '已重新載入本地資料');
+  }, [loadWorkspace, notify]);
+
+  const clearAllData = useCallback(async () => {
+    setLoadingData(true);
+    try {
+      await clearAllLocalData();
+      await loadWorkspace();
+      setActivePage('dashboard');
+      setSelectedCourseId(null);
+      notify('success', '已清除所有本地資料');
+    } catch (e) {
+      notify('error', getLocalErrorMessage(e));
+    } finally {
+      setLoadingData(false);
+    }
+  }, [loadWorkspace, notify]);
 
   const openCourseDetail = useCallback((courseId: string) => {
     setSelectedCourseId(courseId);
@@ -392,11 +337,9 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
   const setCurrentSemesterId = useCallback(
     (id: string) => {
       setCurrentSemesterIdState(id);
-      if (user) {
-        dbUpdateProfile(user.uid, { currentSemesterId: id }).catch(() => undefined);
-      }
+      dbUpdateProfile(uid, { currentSemesterId: id }).catch(() => undefined);
     },
-    [user]
+    [uid]
   );
 
   const badgeThresholds: BadgeThresholds = useMemo(
@@ -425,17 +368,16 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
   // ---------- Profile ----------
   const saveProfile = useCallback(
     async (patch: Partial<UserProfile>) => {
-      if (!user) return;
       try {
-        await dbUpdateProfile(user.uid, patch);
+        await dbUpdateProfile(uid, patch);
         setProfile((prev) => (prev ? { ...prev, ...patch } : prev));
         notify('success', '設定已儲存');
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, notify]
+    [uid, notify]
   );
 
   // ---------- Semesters ----------
@@ -444,9 +386,8 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
       semesterInput: Omit<Semester, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
       courseDrafts: WizardCourseDraft[]
     ) => {
-      if (!user) return;
       try {
-        const res = await dbCreateSemesterBundle(user.uid, semesterInput, courseDrafts, semesters);
+        const res = await dbCreateSemesterBundle(uid, semesterInput, courseDrafts);
         if (res.academicYear) {
           setAcademicYears((prev) => [...prev, res.academicYear!]);
         }
@@ -460,18 +401,17 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
         setCurrentSemesterIdState(res.semester.id);
         notify('success', `已建立「${res.semester.name}」`);
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, semesters, notify]
+    [uid, notify]
   );
 
   const updateSemester = useCallback(
     async (semesterId: string, patch: Partial<Semester>) => {
-      if (!user) return;
       try {
-        await dbUpdateSemester(user.uid, semesterId, patch, semesters);
+        await dbUpdateSemester(uid, semesterId, patch);
         setSemesters((prev) =>
           prev
             .map((s) => {
@@ -484,18 +424,17 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
         if (patch.isCurrent) setCurrentSemesterIdState(semesterId);
         notify('success', '學期資料已更新');
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, semesters, notify]
+    [uid, notify]
   );
 
   const removeSemester = useCallback(
     async (semesterId: string) => {
-      if (!user) return;
       try {
-        await dbDeleteSemesterDeep(user.uid, semesterId, courses, assessments, tags);
+        await dbDeleteSemesterDeep(uid, semesterId);
         const remainingSem = semesters.filter((s) => s.id !== semesterId);
         setSemesters(remainingSem);
         setCourses((prev) => prev.filter((c) => c.semesterId !== semesterId));
@@ -506,11 +445,11 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
         }
         notify('success', '已刪除學期');
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, courses, assessments, tags, semesters, currentSemesterId, notify]
+    [uid, semesters, currentSemesterId, notify]
   );
 
   const copySemester = useCallback(
@@ -531,7 +470,6 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
         notes: c.notes,
         passScore: c.passScore,
         color: c.color,
-        // Strictly copy structure only — NO old scores!
         assessments: assessments
           .filter((a) => a.courseId === c.id)
           .map((a) => ({
@@ -561,10 +499,9 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
   );
 
   const loadSampleData = useCallback(async () => {
-    if (!user) return;
     setLoadingData(true);
     try {
-      const res = await dbSeedExampleSemester(user.uid, semesters);
+      const res = await dbSeedExampleSemester(uid);
       if (res.academicYear) setAcademicYears((prev) => [...prev, res.academicYear!]);
       setSemesters((prev) => [res.semester, ...prev.map((s) => ({ ...s, isCurrent: false }))]);
       setCourses((prev) => [...prev, ...res.courses]);
@@ -577,11 +514,11 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
       setCurrentSemesterIdState(res.semester.id);
       notify('success', '已建立範例學期與課程');
     } catch (e) {
-      notify('error', getFriendlyErrorMessage(e));
+      notify('error', getLocalErrorMessage(e));
     } finally {
       setLoadingData(false);
     }
-  }, [user, semesters, notify]);
+  }, [uid, notify]);
 
   // ---------- Courses ----------
   const addCourse = useCallback(
@@ -589,26 +526,24 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
       semesterId: string,
       input: Omit<Course, 'id' | 'ownerId' | 'semesterId' | 'tagId' | 'createdAt' | 'updatedAt'>
     ) => {
-      if (!user) return null;
       try {
-        const { course, tag } = await dbCreateCourseWithTag(user.uid, semesterId, input);
+        const { course, tag } = await dbCreateCourseWithTag(uid, semesterId, input);
         setCourses((prev) => [...prev, course]);
         setTags((prev) => [...prev, tag]);
         notify('success', `已新增課程「${course.name}」`);
         return course;
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, notify]
+    [uid, notify]
   );
 
   const editCourse = useCallback(
     async (course: Course, patch: Partial<Course>) => {
-      if (!user) return;
       try {
-        await dbUpdateCourseAndTag(user.uid, course, patch);
+        await dbUpdateCourseAndTag(uid, course, patch);
         setCourses((prev) => prev.map((c) => (c.id === course.id ? { ...c, ...patch } : c)));
         if (course.tagId && (patch.name !== undefined || patch.color !== undefined)) {
           setTags((prev) =>
@@ -625,18 +560,17 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
         }
         notify('success', '課程已更新');
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, notify]
+    [uid, notify]
   );
 
   const removeCourse = useCallback(
     async (course: Course) => {
-      if (!user) return;
       try {
-        await dbDeleteCourseWithLinks(user.uid, course, assessments, tasks, notes, events);
+        await dbDeleteCourseWithLinks(uid, course);
         setCourses((prev) => prev.filter((c) => c.id !== course.id));
         setAssessments((prev) => prev.filter((a) => a.courseId !== course.id));
         if (course.tagId) {
@@ -669,11 +603,11 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
         }
         notify('success', `已刪除「${course.name}」`);
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, assessments, tasks, notes, events, selectedCourseId, notify]
+    [uid, selectedCourseId, notify]
   );
 
   // ---------- Assessments ----------
@@ -707,20 +641,19 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
       courseId: string,
       input: Omit<Assessment, 'id' | 'ownerId' | 'semesterId' | 'courseId' | 'createdAt' | 'updatedAt'>
     ) => {
-      if (!user) return;
       try {
-        const created = await dbCreateAssessment(user.uid, semesterId, courseId, input);
+        const created = await dbCreateAssessment(uid, semesterId, courseId, input);
         const prevList = assessments.filter((a) => a.courseId === courseId);
         const nextList = [...prevList, created];
         setAssessments((prev) => [...prev, created]);
         notify('success', '已新增評分項目');
         maybeCelebratePass(courseId, prevList, nextList);
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, assessments, notify, maybeCelebratePass]
+    [uid, assessments, notify, maybeCelebratePass]
   );
 
   const editAssessment = useCallback(
@@ -730,9 +663,8 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
       assessmentId: string,
       patch: Partial<Assessment> & { clearActualScore?: boolean; clearEstimatedScore?: boolean }
     ) => {
-      if (!user) return;
       try {
-        await dbUpdateAssessment(user.uid, semesterId, courseId, assessmentId, patch);
+        await dbUpdateAssessment(uid, semesterId, courseId, assessmentId, patch);
         const prevList = assessments.filter((a) => a.courseId === courseId);
         const nextList = prevList.map((a) => {
           if (a.id !== assessmentId) return a;
@@ -753,273 +685,269 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
         notify('success', '評分項目已更新');
         maybeCelebratePass(courseId, prevList, nextList);
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, assessments, notify, maybeCelebratePass]
+    [uid, assessments, notify, maybeCelebratePass]
   );
 
   const removeAssessment = useCallback(
     async (semesterId: string, courseId: string, assessmentId: string) => {
-      if (!user) return;
       try {
-        await dbDeleteAssessment(user.uid, semesterId, courseId, assessmentId);
+        await dbDeleteAssessment(uid, semesterId, courseId, assessmentId);
         setAssessments((prev) => prev.filter((a) => a.id !== assessmentId));
         notify('success', '已刪除評分項目');
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, notify]
+    [uid, notify]
   );
 
   // ---------- Tags ----------
   const addTag = useCallback(
     async (input: Omit<Tag, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => {
-      if (!user) return null;
       try {
-        const tag = await dbCreateTag(user.uid, input);
+        const tag = await dbCreateTag(uid, input);
         setTags((prev) => [...prev, tag]);
         notify('success', `已新增標籤「${tag.name}」`);
         return tag;
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, notify]
+    [uid, notify]
   );
 
   const editTag = useCallback(
     async (tagId: string, patch: Partial<Tag>) => {
-      if (!user) return;
       try {
-        await dbUpdateTag(user.uid, tagId, patch);
+        await dbUpdateTag(uid, tagId, patch);
         setTags((prev) => prev.map((t) => (t.id === tagId ? { ...t, ...patch } : t)));
         notify('success', '標籤已更新');
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, notify]
+    [uid, notify]
   );
 
   const removeTag = useCallback(
     async (tagId: string) => {
-      if (!user) return;
       try {
-        await dbDeleteTag(user.uid, tagId, tasks, notes, events);
+        await dbDeleteTag(uid, tagId);
         setTags((prev) => prev.filter((t) => t.id !== tagId));
         setTasks((prev) => prev.map((t) => (t.tagId === tagId ? { ...t, tagId: '' } : t)));
         setNotes((prev) => prev.map((n) => (n.tagId === tagId ? { ...n, tagId: '' } : n)));
         setEvents((prev) => prev.map((e) => (e.tagId === tagId ? { ...e, tagId: '' } : e)));
         notify('success', '已刪除標籤');
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, tasks, notes, events, notify]
+    [uid, notify]
   );
 
   // ---------- Tasks ----------
   const addTask = useCallback(
     async (input: Omit<Task, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => {
-      if (!user) return;
       try {
-        const task = await dbCreateTask(user.uid, input);
+        const task = await dbCreateTask(uid, input);
         setTasks((prev) => [task, ...prev]);
         notify('success', '已新增任務');
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, notify]
+    [uid, notify]
   );
 
   const editTask = useCallback(
     async (taskId: string, patch: Partial<Task>) => {
-      if (!user) return;
       try {
-        await dbUpdateTask(user.uid, taskId, patch);
+        await dbUpdateTask(uid, taskId, patch);
         setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, ...patch } : t)));
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, notify]
+    [uid, notify]
   );
 
   const removeTask = useCallback(
     async (taskId: string) => {
-      if (!user) return;
       try {
-        await dbDeleteTask(user.uid, taskId);
+        await dbDeleteTask(uid, taskId);
         setTasks((prev) => prev.filter((t) => t.id !== taskId));
         notify('success', '已刪除任務');
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, notify]
+    [uid, notify]
   );
 
   // ---------- Calendar Events ----------
   const addEvent = useCallback(
     async (input: Omit<CalendarEvent, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => {
-      if (!user) return null;
       try {
-        const ev = await dbCreateEvent(user.uid, input);
+        const ev = await dbCreateEvent(uid, input);
         setEvents((prev) => [...prev, ev]);
         notify('success', '已新增行事曆事件');
         return ev;
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, notify]
+    [uid, notify]
   );
 
   const editEvent = useCallback(
     async (eventId: string, patch: Partial<CalendarEvent>) => {
-      if (!user) return;
       try {
-        await dbUpdateEvent(user.uid, eventId, patch);
+        await dbUpdateEvent(uid, eventId, patch);
         setEvents((prev) => prev.map((e) => (e.id === eventId ? { ...e, ...patch } : e)));
         notify('success', '事件已更新');
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, notify]
+    [uid, notify]
   );
 
   const removeEvent = useCallback(
     async (eventId: string) => {
-      if (!user) return;
       const target = events.find((e) => e.id === eventId);
       try {
-        // Delete synced Google Calendar event too if connected
-        const token = getCalendarAccessToken();
-        if (token && target?.googleEventId && target?.googleCalendarId) {
-          await deleteGoogleCalendarEvent(token, target.googleCalendarId, target.googleEventId).catch(() => undefined);
+        if (inMemoryCalendarToken && target?.googleEventId && target?.googleCalendarId) {
+          await deleteGoogleCalendarEvent(
+            inMemoryCalendarToken,
+            target.googleCalendarId,
+            target.googleEventId
+          ).catch(() => undefined);
         }
-        await dbDeleteEvent(user.uid, eventId);
+        await dbDeleteEvent(uid, eventId);
         setEvents((prev) => prev.filter((e) => e.id !== eventId));
         notify('success', '已刪除事件');
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, events, notify]
+    [uid, events, notify]
   );
 
   // ---------- Notes & Attachments ----------
   const addNote = useCallback(
     async (input: Omit<Note, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => {
-      if (!user) return;
       try {
-        const note = await dbCreateNote(user.uid, input);
+        const note = await dbCreateNote(uid, input);
         setNotes((prev) => [note, ...prev]);
         notify('success', '已新增筆記');
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, notify]
+    [uid, notify]
   );
 
   const editNote = useCallback(
     async (noteId: string, patch: Partial<Note>) => {
-      if (!user) return;
       try {
-        await dbUpdateNote(user.uid, noteId, patch);
+        await dbUpdateNote(uid, noteId, patch);
         setNotes((prev) => prev.map((n) => (n.id === noteId ? { ...n, ...patch } : n)));
         notify('success', '筆記已更新');
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, notify]
+    [uid, notify]
   );
 
   const removeNote = useCallback(
     async (noteId: string) => {
-      if (!user) return;
       try {
-        await dbDeleteNote(user.uid, noteId);
+        await dbDeleteNote(uid, noteId);
         setNotes((prev) => prev.filter((n) => n.id !== noteId));
         notify('success', '已刪除筆記');
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, notify]
+    [uid, notify]
   );
 
   const uploadHandout = useCallback(
     async (file: File, meta: { noteId?: string; courseId?: string }) => {
-      if (!user) return;
       try {
-        const att = await dbUploadAttachment(user.uid, file, meta);
+        const att = await dbUploadAttachment(uid, file, meta);
         setAttachments((prev) => [att, ...prev]);
-        notify('success', `已上傳「${att.fileName}」`);
+        notify('success', `已儲存附件「${att.fileName}」`);
       } catch (e) {
-        notify('error', `附件上傳失敗：${getFriendlyErrorMessage(e)}`);
+        notify('error', `附件儲存失敗：${getLocalErrorMessage(e)}`);
         throw e;
       }
     },
-    [user, notify]
+    [uid, notify]
+  );
+
+  const downloadAttachment = useCallback(
+    async (att: Attachment) => {
+      try {
+        await downloadAttachmentFile(att);
+      } catch (e) {
+        notify('error', getLocalErrorMessage(e));
+      }
+    },
+    [notify]
   );
 
   const removeAttachment = useCallback(
     async (att: Attachment) => {
-      if (!user) return;
       try {
-        await dbDeleteAttachment(user.uid, att);
+        await dbDeleteAttachment(uid, att);
         setAttachments((prev) => prev.filter((a) => a.id !== att.id));
         notify('success', '已刪除附件');
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, notify]
+    [uid, notify]
   );
 
   // ---------- Study Sessions ----------
   const addStudySession = useCallback(
     async (input: Omit<StudySession, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => {
-      if (!user) return;
       try {
-        const s = await dbCreateStudySession(user.uid, input);
+        const s = await dbCreateStudySession(uid, input);
         setStudySessions((prev) => [s, ...prev].sort((a, b) => (b.date || '').localeCompare(a.date || '')));
         notify('success', '已儲存學習紀錄');
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, notify]
+    [uid, notify]
   );
 
   const editStudySession = useCallback(
     async (sessionId: string, patch: Partial<StudySession>) => {
-      if (!user) return;
       try {
-        await dbUpdateStudySession(user.uid, sessionId, patch);
+        await dbUpdateStudySession(uid, sessionId, patch);
         setStudySessions((prev) =>
           prev
             .map((s) => (s.id === sessionId ? { ...s, ...patch } : s))
@@ -1027,26 +955,25 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
         );
         notify('success', '學習紀錄已更新');
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, notify]
+    [uid, notify]
   );
 
   const removeStudySession = useCallback(
     async (sessionId: string) => {
-      if (!user) return;
       try {
-        await dbDeleteStudySession(user.uid, sessionId);
+        await dbDeleteStudySession(uid, sessionId);
         setStudySessions((prev) => prev.filter((s) => s.id !== sessionId));
         notify('success', '已刪除學習紀錄');
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       }
     },
-    [user, notify]
+    [uid, notify]
   );
 
   // ---------- Backup ----------
@@ -1079,72 +1006,58 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
 
   const importBackup = useCallback(
     async (payload: StudyFlowExportPayload, mode: 'merge' | 'overwrite') => {
-      if (!user) return;
       setLoadingData(true);
       try {
-        await dbImportBackup(user.uid, payload, mode, {
-          academicYears,
-          semesters,
-          courses,
-          assessments,
-          tags,
-          tasks,
-          events,
-          notes,
-          studySessions,
-          attachments,
-        });
-        await loadWorkspaceForUser(user);
+        await dbImportBackup(uid, payload, mode);
+        await loadWorkspace();
         notify('success', mode === 'overwrite' ? '已覆蓋並還原備份資料' : '已合併匯入備份資料');
       } catch (e) {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
         throw e;
       } finally {
         setLoadingData(false);
       }
     },
-    [user, academicYears, semesters, courses, assessments, tags, tasks, events, notes, studySessions, attachments, loadWorkspaceForUser, notify]
+    [uid, loadWorkspace, notify]
   );
 
-  // ---------- Google Calendar Sync ----------
+  // ---------- Optional Google Calendar Sync (Lazy-loaded, not site login) ----------
   const connectGoogleCalendar = useCallback(async () => {
     try {
-      const token = await authorizeGoogleCalendar();
+      const fb = await import('../services/firebase');
+      const token = await fb.authorizeGoogleCalendar();
+      inMemoryCalendarToken = token;
       setCalendarConnected(true);
       const list = await listGoogleCalendars(token);
       setGoogleCalendars(list);
       const primary = list.find((c) => c.primary) || list[0];
-      if (primary && user && !profile?.googleCalendarId) {
-        await dbUpdateProfile(user.uid, {
+      if (primary && !profile?.googleCalendarId) {
+        await dbUpdateProfile(uid, {
           googleCalendarId: primary.id,
           googleCalendarName: primary.summary,
         });
         setProfile((prev) =>
-          prev
-            ? { ...prev, googleCalendarId: primary.id, googleCalendarName: primary.summary }
-            : prev
+          prev ? { ...prev, googleCalendarId: primary.id, googleCalendarName: primary.summary } : prev
         );
       }
       notify('success', '已連接 Google Calendar');
     } catch (e) {
       setCalendarConnected(false);
-      notify('error', getFriendlyErrorMessage(e));
+      notify('error', getLocalErrorMessage(e));
     }
-  }, [user, profile?.googleCalendarId, notify]);
+  }, [uid, profile?.googleCalendarId, notify]);
 
   const selectGoogleCalendar = useCallback(
     async (calId: string, calName: string) => {
-      if (!user) return;
-      await dbUpdateProfile(user.uid, { googleCalendarId: calId, googleCalendarName: calName });
+      await dbUpdateProfile(uid, { googleCalendarId: calId, googleCalendarName: calName });
       setProfile((prev) => (prev ? { ...prev, googleCalendarId: calId, googleCalendarName: calName } : prev));
       notify('success', `已選擇同步日曆：${calName}`);
     },
-    [user, notify]
+    [uid, notify]
   );
 
   const syncAllEventsToGoogle = useCallback(async () => {
-    if (!user) return;
-    const token = getCalendarAccessToken();
+    const token = inMemoryCalendarToken;
     if (!token) {
       notify('info', '請先重新授權連接 Google Calendar');
       return;
@@ -1158,12 +1071,12 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
         const gId = await upsertGoogleCalendarEvent(token, calendarId, ev, profile?.timezone || 'Asia/Taipei');
         updatedMap.set(ev.id, { googleEventId: gId, googleCalendarId: calendarId });
         if (ev.googleEventId !== gId || ev.googleCalendarId !== calendarId) {
-          await dbUpdateEvent(user.uid, ev.id, { googleEventId: gId, googleCalendarId: calendarId });
+          await dbUpdateEvent(uid, ev.id, { googleEventId: gId, googleCalendarId: calendarId });
         }
         syncedCount += 1;
       }
       const syncStamp = new Date().toISOString();
-      await dbUpdateProfile(user.uid, { lastCalendarSyncAt: syncStamp });
+      await dbUpdateProfile(uid, { lastCalendarSyncAt: syncStamp });
       setProfile((prev) => (prev ? { ...prev, lastCalendarSyncAt: syncStamp } : prev));
       setEvents((prev) =>
         prev.map((e) => {
@@ -1174,26 +1087,22 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
       notify('success', `已同步 ${syncedCount} 筆事件至 Google Calendar`);
     } catch (e) {
       if (e instanceof CalendarAuthError) {
+        inMemoryCalendarToken = null;
         setCalendarConnected(false);
         notify('error', e.message);
       } else {
-        notify('error', getFriendlyErrorMessage(e));
+        notify('error', getLocalErrorMessage(e));
       }
     } finally {
       setCalendarSyncing(false);
     }
-  }, [user, events, profile?.googleCalendarId, profile?.timezone, notify]);
+  }, [uid, events, profile?.googleCalendarId, profile?.timezone, notify]);
 
   const value: StudyFlowContextValue = {
-    user,
-    authReady,
-    isSigningIn,
-    authError,
-    signIn,
-    signOut,
     loadingData,
     dataError,
     refreshData,
+    clearAllData,
     activePage,
     setActivePage,
     selectedCourseId,
@@ -1247,6 +1156,7 @@ export function StudyFlowProvider({ children }: { children: ReactNode }) {
     editNote,
     removeNote,
     uploadHandout,
+    downloadAttachment,
     removeAttachment,
     addStudySession,
     editStudySession,
