@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Edit2, FileText, Paperclip, Plus, Search, Trash2, Upload } from 'lucide-react';
 import { useStudyFlow } from '../context/StudyFlowContext';
 import { REVIEW_STATUS_LABELS, type Note, type ReviewStatus } from '../types/studyflow';
+import { sanitizeHttpsUrl } from '../utils/security';
 import {
   BTN_PRIMARY,
   BTN_SECONDARY,
@@ -227,39 +228,48 @@ export function NotesPage() {
             講義與檔案附件
           </h2>
           <div className="divide-y divide-gray-100">
-            {attachments.map((att) => (
-              <div key={att.id} className="py-2.5 flex items-center justify-between gap-3 text-sm">
-                <a
-                  href={att.downloadURL}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-blue-600 hover:underline truncate font-medium"
-                >
-                  {att.fileName}
-                </a>
-                <div className="flex items-center gap-3 shrink-0">
-                  <span className="text-xs text-gray-400 tabular-nums">
-                    {(att.fileSize / 1024).toFixed(0)} KB
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      confirmAction({
-                        title: `刪除附件「${att.fileName}」`,
-                        description: '檔案將永久移除。',
-                        confirmLabel: '刪除',
-                        destructive: true,
-                        onConfirm: () => removeAttachment(att),
-                      })
-                    }
-                    aria-label={`刪除 ${att.fileName}`}
-                    className="text-gray-400 hover:text-rose-600 cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+            {attachments.map((att) => {
+              const safeUrl = sanitizeHttpsUrl(att.downloadURL);
+              return (
+                <div key={att.id} className="py-2.5 flex items-center justify-between gap-3 text-sm">
+                  {safeUrl ? (
+                    <a
+                      href={safeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-blue-600 hover:underline truncate font-medium"
+                    >
+                      {att.fileName}
+                    </a>
+                  ) : (
+                    <span className="text-gray-400 truncate font-medium" title="無效或非 HTTPS 連結">
+                      {att.fileName}
+                    </span>
+                  )}
+                  <div className="flex items-center gap-3 shrink-0">
+                    <span className="text-xs text-gray-400 tabular-nums">
+                      {(att.fileSize / 1024).toFixed(0)} KB
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        confirmAction({
+                          title: `刪除附件「${att.fileName}」`,
+                          description: '檔案將永久移除。',
+                          confirmLabel: '刪除',
+                          destructive: true,
+                          onConfirm: () => removeAttachment(att),
+                        })
+                      }
+                      aria-label={`刪除 ${att.fileName}`}
+                      className="text-gray-400 hover:text-rose-600 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}

@@ -54,16 +54,26 @@ service cloud.firestore {
       return !(key in data) || (data[key] is string && data[key].size() <= 5 && (data[key] == '' || data[key].matches('^\\d{2}:\\d{2}$')));
     }
 
+    function isValidHttpsOrEmpty(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen && (data[key] == '' || data[key].matches('^https://[^\\s]+$')));
+    }
+
+    function isValidHexColor(val) {
+      return val is string && val.size() >= 4 && val.size() <= 9 && val.matches('^#[0-9a-fA-F]{3,8}$');
+    }
+
     // ---- Validation Blueprints ----
     function isValidUserProfile(data, userId) {
       return data.ownerId == userId
         && isReqString(data, 'displayName', 1, 100)
         && isOptString(data, 'email', 200)
-        && isOptString(data, 'photoURL', 500)
+        && isValidHttpsOrEmpty(data, 'photoURL', 500)
         && isReqNumber(data, 'defaultPassScore', 0, 100)
         && isReqNumber(data, 'badgeExcellentMin', 0, 100)
         && isReqNumber(data, 'badgeVeryGoodMin', 0, 100)
         && isReqNumber(data, 'badgePassMin', 0, 100)
+        && data.badgeExcellentMin > data.badgeVeryGoodMin
+        && data.badgeVeryGoodMin > data.badgePassMin
         && data.dateFormat in ['YYYY/MM/DD', 'YYYY-MM-DD', 'MM/DD/YYYY']
         && isReqString(data, 'timezone', 1, 64)
         && isOptString(data, 'currentSemesterId', 128)
@@ -107,7 +117,7 @@ service cloud.firestore {
         && isOptNumber(data, 'credits', 0, 20)
         && isOptString(data, 'notes', 2000)
         && isReqNumber(data, 'passScore', 0, 100)
-        && isReqString(data, 'color', 1, 24)
+        && isValidHexColor(data.color)
         && isOptString(data, 'icon', 40)
         && isOptString(data, 'tagId', 128)
         && data.createdAt is timestamp
@@ -137,7 +147,7 @@ service cloud.firestore {
       return data.ownerId == userId
         && isValidId(data.id)
         && isReqString(data, 'name', 1, 60)
-        && isReqString(data, 'color', 1, 24)
+        && isValidHexColor(data.color)
         && data.category in ['course', 'admin']
         && isOptString(data, 'courseId', 128)
         && isOptString(data, 'semesterId', 128)
@@ -220,9 +230,11 @@ service cloud.firestore {
         && isOptString(data, 'courseId', 128)
         && isReqString(data, 'fileName', 1, 255)
         && isReqString(data, 'fileType', 1, 120)
-        && isReqNumber(data, 'fileSize', 0, 26214400)
-        && isOptString(data, 'storagePath', 500)
+        && !(data.fileType in ['text/html', 'application/xhtml+xml', 'image/svg+xml', 'application/javascript', 'text/javascript', 'application/x-javascript'])
+        && isReqNumber(data, 'fileSize', 1, 26214400)
+        && (!( 'storagePath' in data ) || (data.storagePath is string && data.storagePath.size() <= 500 && data.storagePath.matches('^users/' + userId + '/attachments/[^/]+$') && !data.storagePath.matches('.*\\.\\..*')))
         && isReqString(data, 'downloadURL', 1, 1000)
+        && data.downloadURL.matches('^https://[^\\s]+$')
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }

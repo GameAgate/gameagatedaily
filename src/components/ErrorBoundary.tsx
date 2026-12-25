@@ -1,6 +1,8 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
 
+import { sanitizeDiagnosticMessage } from '../utils/security';
+
 interface Props {
   children: ReactNode;
 }
@@ -17,15 +19,15 @@ export class ErrorBoundary extends Component<Props, State> {
     let msg = error.message || '應用程式發生未預期的錯誤';
     try {
       const parsed = JSON.parse(msg);
-      if (parsed?.error) msg = parsed.error;
+      if (parsed?.error && typeof parsed.error === 'string') msg = parsed.error;
     } catch {
       // plain string
     }
-    return { hasError: true, message: msg };
+    return { hasError: true, message: sanitizeDiagnosticMessage(msg) };
   }
 
-  componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error('StudyFlow ErrorBoundary:', error, info);
+  componentDidCatch(error: Error, _info: ErrorInfo) {
+    console.error('StudyFlow ErrorBoundary:', sanitizeDiagnosticMessage(error.message || 'Unexpected error'));
   }
 
   render() {

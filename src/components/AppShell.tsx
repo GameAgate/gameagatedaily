@@ -17,6 +17,7 @@ import {
 import { useStudyFlow } from '../context/StudyFlowContext';
 import type { PageId } from '../types/studyflow';
 import { getTodayDisplay } from '../utils/date';
+import { sanitizeHttpsUrl } from '../utils/security';
 import { E3_SYSTEM_URL, StudyFlowLogo } from './SharedUI';
 
 const NAV_ITEMS: { id: PageId; label: string; shortLabel: string; icon: typeof Home }[] = [
@@ -106,9 +107,9 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         <div className="p-3 border-t border-gray-100 shrink-0">
           <div className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl">
-            {user?.photoURL ? (
+            {sanitizeHttpsUrl(user?.photoURL) ? (
               <img
-                src={user.photoURL}
+                src={sanitizeHttpsUrl(user?.photoURL)!}
                 alt={profile?.displayName || '使用者頭像'}
                 referrerPolicy="no-referrer"
                 className="w-8 h-8 rounded-full object-cover shrink-0 bg-gray-100"

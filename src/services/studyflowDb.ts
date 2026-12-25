@@ -30,6 +30,7 @@ import {
 } from '../types/studyflow';
 import type { StudyFlowExportPayload } from '../utils/backup';
 import { DEFAULT_TIMEZONE, addDaysISO, generateId, getTodayISO } from '../utils/date';
+import { isSafeId, sanitizeHexColor, validateAttachmentFile } from '../utils/security';
 import { OperationType, db, handleFirestoreError, storage } from './firebase';
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
@@ -1019,25 +1020,25 @@ export async function uploadAttachment(
   file: File,
   meta: { noteId?: string; courseId?: string }
 ): Promise<Attachment> {
-  if (file.size > 25 * 1024 * 1024) {
-    throw new Error('檔案大小不可超過 25MB。');
+  const check = validateAttachmentFile({ name: file.name, type: file.type, size: file.size });
+  if (!check.valid) {
+    throw new Error(check.error);
   }
   const id = generateId('att');
-  const safeName = file.name.replace(/[^\w.\-\u4e00-\u9fa5]/g, '_').slice(0, 160);
-  const sPath = `users/${uid}/attachments/${id}_${safeName}`;
+  const sPath = `users/${uid}/attachments/${id}_${check.safeName}`;
   const path = `users/${uid}/attachments/${id}`;
   try {
     const fileRef = storageRef(storage, sPath);
-    await uploadBytes(fileRef, file, { contentType: file.type || 'application/octet-stream' });
+    await uploadBytes(fileRef, file, { contentType: check.safeMime });
     const downloadURL = await getDownloadURL(fileRef);
 
     const attachment: Attachment = {
       id,
       ownerId: uid,
-      noteId: meta.noteId || '',
-      courseId: meta.courseId || '',
-      fileName: file.name.slice(0, 255),
-      fileType: (file.type || 'application/octet-stream').slice(0, 120),
+      noteId: meta.noteId && isSafeId(meta.noteId) ? meta.noteId : '',
+      courseId: meta.courseId && isSafeId(meta.courseId) ? meta.courseId : '',
+      fileName: check.safeName.slice(0, 255),
+      fileType: check.safeMime.slice(0, 120),
       fileSize: file.size,
       storagePath: sPath,
       downloadURL,
@@ -1209,64 +1210,194 @@ export async function importWorkspaceBackup(
 ): Promise<void> {
   const path = `users/${uid}`;
   try {
-    // If overwrite, clear existing items in batches first
+    // If overwrite, clear existing items in safe 400-op batches first
     if (mode === 'overwrite') {
-      const batchDel = writeBatch(db);
+      const delPaths: string[][] = [];
       for (const a of currentData.assessments) {
-        batchDel.delete(doc(db, 'users', uid, 'semesters', a.semesterId, 'courses', a.courseId, 'assessments', a.id));
+        delPaths.push(['users', uid, 'semesters', a.semesterId, 'courses', a.courseId, 'assessments', a.id]);
       }
       for (const c of currentData.courses) {
-        batchDel.delete(doc(db, 'users', uid, 'semesters', c.semesterId, 'courses', c.id));
+        delPaths.push(['users', uid, 'semesters', c.semesterId, 'courses', c.id]);
       }
-      for (const s of currentData.semesters) {
-        batchDel.delete(doc(db, 'users', uid, 'semesters', s.id));
+      for (const s of currentData.semesters) delPaths.push(['users', uid, 'semesters', s.id]);
+      for (const y of currentData.academicYears) delPaths.push(['users', uid, 'academicYears', y.id]);
+      for (const t of currentData.tags) delPaths.push(['users', uid, 'tags', t.id]);
+      for (const t of currentData.tasks) delPaths.push(['users', uid, 'tasks', t.id]);
+      for (const e of currentData.events) delPaths.push(['users', uid, 'events', e.id]);
+      for (const n of currentData.notes) delPaths.push(['users', uid, 'notes', n.id]);
+      for (const ss of currentData.studySessions) delPaths.push(['users', uid, 'studySessions', ss.id]);
+
+      for (let i = 0; i < delPaths.length; i += 400) {
+        const batchDel = writeBatch(db);
+        for (const p of delPaths.slice(i, i + 400)) {
+          batchDel.delete(doc(db, ...(p as [string, ...string[]])));
+        }
+        await batchDel.commit();
       }
-      for (const y of currentData.academicYears) {
-        batchDel.delete(doc(db, 'users', uid, 'academicYears', y.id));
-      }
-      for (const t of currentData.tags) batchDel.delete(doc(db, 'users', uid, 'tags', t.id));
-      for (const t of currentData.tasks) batchDel.delete(doc(db, 'users', uid, 'tasks', t.id));
-      for (const e of currentData.events) batchDel.delete(doc(db, 'users', uid, 'events', e.id));
-      for (const n of currentData.notes) batchDel.delete(doc(db, 'users', uid, 'notes', n.id));
-      for (const ss of currentData.studySessions) batchDel.delete(doc(db, 'users', uid, 'studySessions', ss.id));
-      await batchDel.commit();
     }
 
     const now = serverTimestamp();
     const ops: { path: string[]; data: Record<string, unknown> }[] = [];
 
     for (const y of payload.academicYears) {
-      ops.push({ path: ['users', uid, 'academicYears', y.id], data: { ...y, ownerId: uid } });
+      if (!isSafeId(y.id)) continue;
+      ops.push({
+        path: ['users', uid, 'academicYears', y.id],
+        data: { id: y.id, ownerId: uid, name: y.name, startDate: y.startDate || '', endDate: y.endDate || '' },
+      });
     }
     for (const s of payload.semesters) {
-      ops.push({ path: ['users', uid, 'semesters', s.id], data: { ...s, ownerId: uid } });
+      if (!isSafeId(s.id)) continue;
+      ops.push({
+        path: ['users', uid, 'semesters', s.id],
+        data: {
+          id: s.id,
+          ownerId: uid,
+          academicYearId: s.academicYearId || '',
+          academicYearName: s.academicYearName,
+          termType: s.termType,
+          name: s.name,
+          startDate: s.startDate || '',
+          endDate: s.endDate || '',
+          isCurrent: Boolean(s.isCurrent),
+        },
+      });
     }
     for (const c of payload.courses) {
+      if (!isSafeId(c.id) || !isSafeId(c.semesterId)) continue;
       ops.push({
         path: ['users', uid, 'semesters', c.semesterId, 'courses', c.id],
-        data: { ...c, ownerId: uid },
+        data: {
+          id: c.id,
+          ownerId: uid,
+          semesterId: c.semesterId,
+          name: c.name,
+          instructor: c.instructor || '',
+          credits: c.credits ?? 3,
+          notes: c.notes || '',
+          passScore: c.passScore,
+          color: sanitizeHexColor(c.color, '#2563EB'),
+          icon: c.icon || '',
+          tagId: c.tagId || '',
+        },
       });
     }
     for (const a of payload.assessments) {
+      if (!isSafeId(a.id) || !isSafeId(a.semesterId) || !isSafeId(a.courseId)) continue;
       ops.push({
         path: ['users', uid, 'semesters', a.semesterId, 'courses', a.courseId, 'assessments', a.id],
-        data: { ...a, ownerId: uid },
+        data: stripUndefined({
+          id: a.id,
+          ownerId: uid,
+          semesterId: a.semesterId,
+          courseId: a.courseId,
+          name: a.name,
+          type: a.type,
+          weight: a.weight,
+          date: a.date || '',
+          mode: a.mode,
+          groupMembers: a.groupMembers || '',
+          maxScore: a.maxScore,
+          actualScore: a.actualScore,
+          estimatedScore: a.estimatedScore,
+          notes: a.notes || '',
+        }),
       });
     }
     for (const t of payload.tags) {
-      ops.push({ path: ['users', uid, 'tags', t.id], data: { ...t, ownerId: uid } });
+      if (!isSafeId(t.id)) continue;
+      ops.push({
+        path: ['users', uid, 'tags', t.id],
+        data: {
+          id: t.id,
+          ownerId: uid,
+          name: t.name,
+          color: sanitizeHexColor(t.color, '#64748B'),
+          category: t.category,
+          courseId: t.courseId || '',
+          semesterId: t.semesterId || '',
+        },
+      });
     }
     for (const t of payload.tasks) {
-      ops.push({ path: ['users', uid, 'tasks', t.id], data: { ...t, ownerId: uid } });
+      if (!isSafeId(t.id)) continue;
+      ops.push({
+        path: ['users', uid, 'tasks', t.id],
+        data: {
+          id: t.id,
+          ownerId: uid,
+          title: t.title,
+          tagId: t.tagId || '',
+          courseId: t.courseId || '',
+          semesterId: t.semesterId || '',
+          type: t.type,
+          dueDate: t.dueDate || '',
+          startTime: t.startTime || '',
+          endTime: t.endTime || '',
+          estimatedMinutes: t.estimatedMinutes ?? 0,
+          priority: t.priority,
+          status: t.status,
+          notes: t.notes || '',
+        },
+      });
     }
     for (const e of payload.events) {
-      ops.push({ path: ['users', uid, 'events', e.id], data: { ...e, ownerId: uid } });
+      if (!isSafeId(e.id)) continue;
+      ops.push({
+        path: ['users', uid, 'events', e.id],
+        data: {
+          id: e.id,
+          ownerId: uid,
+          title: e.title,
+          eventType: e.eventType,
+          tagId: e.tagId || '',
+          courseId: e.courseId || '',
+          semesterId: e.semesterId || '',
+          date: e.date || getTodayISO(),
+          endDate: e.endDate || '',
+          startTime: e.startTime || '',
+          endTime: e.endTime || '',
+          allDay: Boolean(e.allDay),
+          location: e.location || '',
+          notes: e.notes || '',
+          googleEventId: e.googleEventId || '',
+          googleCalendarId: e.googleCalendarId || '',
+        },
+      });
     }
     for (const n of payload.notes) {
-      ops.push({ path: ['users', uid, 'notes', n.id], data: { ...n, ownerId: uid } });
+      if (!isSafeId(n.id)) continue;
+      ops.push({
+        path: ['users', uid, 'notes', n.id],
+        data: {
+          id: n.id,
+          ownerId: uid,
+          title: n.title,
+          content: n.content || '',
+          chapter: n.chapter || '',
+          tagId: n.tagId || '',
+          courseId: n.courseId || '',
+          semesterId: n.semesterId || '',
+          reviewStatus: n.reviewStatus,
+        },
+      });
     }
     for (const ss of payload.studySessions) {
-      ops.push({ path: ['users', uid, 'studySessions', ss.id], data: { ...ss, ownerId: uid } });
+      if (!isSafeId(ss.id)) continue;
+      ops.push({
+        path: ['users', uid, 'studySessions', ss.id],
+        data: {
+          id: ss.id,
+          ownerId: uid,
+          courseId: ss.courseId || '',
+          semesterId: ss.semesterId || '',
+          tagId: ss.tagId || '',
+          title: ss.title || '專注學習',
+          date: ss.date || getTodayISO(),
+          durationMinutes: ss.durationMinutes,
+          notes: ss.notes || '',
+        },
+      });
     }
 
     // Commit in chunks of 400 (Firestore batch limit is 500)

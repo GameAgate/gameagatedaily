@@ -6,6 +6,7 @@ import {
   type DateFormatOption,
 } from '../types/studyflow';
 import { validateBackupPayload, type StudyFlowExportPayload } from '../utils/backup';
+import { MAX_BACKUP_FILE_BYTES } from '../utils/security';
 import {
   BTN_PRIMARY,
   BTN_SECONDARY,
@@ -112,6 +113,10 @@ export function SettingsPage() {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (file.size > MAX_BACKUP_FILE_BYTES) {
+      notify('error', '備份檔案過大（上限 5MB）');
+      return;
+    }
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);

@@ -37,6 +37,7 @@ import {
   calculateCourseGrades,
   normalizeCourseSeriesName,
 } from '../utils/grades';
+import { sanitizeHttpsUrl } from '../utils/security';
 import { CourseFormModal } from '../components/CourseFormModal';
 import {
   BTN_PRIMARY,
@@ -641,16 +642,24 @@ export function CourseDetailPage() {
             <div className="sf-card p-5 space-y-2.5">
               <h3 className="text-xs font-semibold text-gray-500">已上傳講義</h3>
               <div className="divide-y divide-gray-100">
-                {courseAttachments.map((att) => (
-                  <div key={att.id} className="flex items-center justify-between gap-3 py-2.5 text-sm">
-                    <a
-                      href={att.downloadURL}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-blue-600 hover:underline truncate font-medium"
-                    >
-                      {att.fileName}
-                    </a>
+                {courseAttachments.map((att) => {
+                  const safeUrl = sanitizeHttpsUrl(att.downloadURL);
+                  return (
+                    <div key={att.id} className="flex items-center justify-between gap-3 py-2.5 text-sm">
+                      {safeUrl ? (
+                        <a
+                          href={safeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-blue-600 hover:underline truncate font-medium"
+                        >
+                          {att.fileName}
+                        </a>
+                      ) : (
+                        <span className="text-gray-400 truncate font-medium" title="無效或非 HTTPS 連結">
+                          {att.fileName}
+                        </span>
+                      )}
                     <div className="flex items-center gap-3 shrink-0">
                       <span className="text-xs text-gray-400 tabular-nums">
                         {(att.fileSize / 1024).toFixed(0)} KB
@@ -673,7 +682,8 @@ export function CourseDetailPage() {
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}

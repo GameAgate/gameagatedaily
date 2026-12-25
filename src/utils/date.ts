@@ -93,7 +93,14 @@ export function formatDuration(minutes: number): string {
 
 /** Generate Firestore-safe unique ID matching ^[a-zA-Z0-9_-]+$. */
 export function generateId(prefix = 'id'): string {
-  const rand = Math.random().toString(36).slice(2, 10);
+  let rand = '';
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(8);
+    globalThis.crypto.getRandomValues(bytes);
+    rand = Array.from(bytes, (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 12);
+  } else {
+    rand = Math.random().toString(36).slice(2, 12);
+  }
   return `${prefix}_${Date.now().toString(36)}_${rand}`;
 }
 

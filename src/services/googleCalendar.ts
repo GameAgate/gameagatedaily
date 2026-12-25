@@ -32,8 +32,7 @@ async function calFetch<T>(url: string, token: string, init?: RequestInit): Prom
     throw new CalendarAuthError();
   }
   if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(`Google Calendar API 錯誤 (${res.status})：${text || '請稍後再試'}`);
+    throw new Error(`Google Calendar API 錯誤 (${res.status})，請稍後再試。`);
   }
   if (res.status === 204) {
     return undefined as T;
@@ -114,6 +113,9 @@ export async function upsertGoogleCalendarEvent(
   event: CalendarEvent,
   timezone = 'Asia/Taipei'
 ): Promise<string> {
+  if (!calendarId || typeof calendarId !== 'string' || calendarId.length > 256) {
+    throw new Error('無效的 Google 日曆識別碼。');
+  }
   const encodedCal = encodeURIComponent(calendarId);
   const body = buildGoogleEventBody(event, timezone);
 
@@ -160,6 +162,9 @@ export async function deleteGoogleCalendarEvent(
   calendarId: string,
   googleEventId: string
 ): Promise<void> {
+  if (!calendarId || typeof calendarId !== 'string' || !googleEventId || typeof googleEventId !== 'string') {
+    return;
+  }
   const encodedCal = encodeURIComponent(calendarId);
   try {
     await calFetch<void>(
